@@ -150,12 +150,14 @@ def test_results_include_features_and_predictions() -> None:
         "features": features,
         "prediction": 42.5,
         "source": "webapp",
-        "model_name": "model-v1",
+        "model_name": "BikeDemand",
+        "model_version": "3",
         "created_at": "2026-07-12T10:00:00",
     }]
 
     assert prediction_frame(result).iloc[0]["prediction"] == 42.5
     assert history_frame(history).iloc[0]["source"] == "webapp"
+    assert history_frame(history).iloc[0]["model_version"] == "3"
 
 
 def test_webapp_does_not_import_model_or_database() -> None:
