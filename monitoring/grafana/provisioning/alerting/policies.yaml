@@ -1,0 +1,16 @@
+# Route by the "team" label every rule carries.
+apiVersion: 1
+policies:
+  - orgId: 1
+    receiver: Data Quality Alerts
+    group_by: ["grafana_folder", "alertname"]
+    group_wait: 30s
+    group_interval: 5m
+    repeat_interval: 4h
+    routes:
+      - receiver: Data Quality Alerts
+        object_matchers:
+          - ["team", "=", "data"]
+      - receiver: ML Alerts
+        object_matchers:
+          - ["team", "=", "ml"]

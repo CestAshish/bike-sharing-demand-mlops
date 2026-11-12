@@ -30,6 +30,7 @@ x-airflow-common: &airflow-common
     PREDICTION_API_URL: http://api:8000
     TRAINING_API_URL: http://api:8000
     DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    GX_PROJECT_ROOT: /opt/airflow/data/gx
     MLFLOW_TRACKING_URI: http://mlflow:5000
     MLFLOW_RECORD_ENV_VARS_IN_MODEL_LOGGING: "false"
   volumes:
@@ -204,9 +205,14 @@ services:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
       GF_SERVER_ROOT_URL: http://127.0.0.1:${GRAFANA_PORT:-3000}/
+      GF_USERS_DEFAULT_THEME: light
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/data-quality.json
       GRAFANA_DB_USER: grafana_reader
       GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
+      # Unset webhooks fall back to the local capture service.
+      DATA_QUALITY_WEBHOOK_URL: ${TEAMS_WEBHOOK_URL:-http://alert-sink:8090/data-quality}
+      ML_WEBHOOK_URL: ${ML_ALERT_WEBHOOK_URL:-http://alert-sink:8090/ml}
     volumes:
       - grafana_data:/var/lib/grafana
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
@@ -227,8 +233,9 @@ services:
     ports:
       - "127.0.0.1:${DOCS_PORT:-8081}:80"
 
+  # Local stand-in for Teams: captures webhook payloads at /alerts. It never
+  # forwards anything to Microsoft Teams.
   alert-sink:
-    profiles: ["local-alert-test"]
     build:
       context: .
       dockerfile: docker/api.Dockerfile
