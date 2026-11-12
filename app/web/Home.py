@@ -144,6 +144,11 @@ def show_result(result: dict, batch: bool = False) -> None:
             f"{predictions.iloc[0]:,.0f}",
         )
 
+    if result.get("model_version"):
+        st.caption(
+            f"Model {result.get('model_name')} v{result['model_version']} "
+            "(MLflow @champion)"
+        )
     st.dataframe(frame, width="stretch", hide_index=True)
 
 

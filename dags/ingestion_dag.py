@@ -16,7 +16,7 @@ from app.ingestion.pipeline import (
 from app.notifications.teams import build_adaptive_card, post_to_teams
 from app.validation.bike_data import (
     ValidationSummary,
-    data_docs_report_url,
+    public_report_url,
     validate_bike_data,
 )
 
@@ -38,7 +38,6 @@ DEFAULT_RAW_DATA_DIR = PROJECT_ROOT / "data" / "raw_data"
 DEFAULT_GOOD_DATA_DIR = PROJECT_ROOT / "data" / "good_data"
 DEFAULT_BAD_DATA_DIR = PROJECT_ROOT / "data" / "bad_data"
 DEFAULT_POSTGRES_CONN_ID = "dsp_postgres"
-DEFAULT_DATA_DOCS_URL = "http://127.0.0.1:8081"
 MAX_ACTIVE_RUNS = 1
 
 TASK_IDS = [
@@ -146,26 +145,8 @@ def save_statistics_with_postgres_hook(
     if PostgresHook is None:
         raise RuntimeError("PostgresHook is not available")
 
+    # The schema is owned by the Alembic migrations (db-migrate service).
     hook = PostgresHook(postgres_conn_id=postgres_conn_id)
-    hook.run(
-        """
-        CREATE TABLE IF NOT EXISTS ingestion_stats (
-            id SERIAL PRIMARY KEY,
-            file_name VARCHAR(255) NOT NULL,
-            total_rows INTEGER NOT NULL,
-            valid_rows INTEGER NOT NULL,
-            invalid_rows INTEGER NOT NULL,
-            invalid_percent DOUBLE PRECISION NOT NULL,
-            criticality VARCHAR(32) NOT NULL,
-            missing_columns JSONB NOT NULL,
-            error_counts JSONB NOT NULL,
-            gx_success BOOLEAN NOT NULL,
-            gx_failed_expectations INTEGER NOT NULL,
-            gx_report_path VARCHAR(1024),
-            created_at TIMESTAMPTZ DEFAULT NOW() NOT NULL
-        );
-        """
-    )
     row = hook.get_first(
         """
         INSERT INTO ingestion_stats (
@@ -179,9 +160,10 @@ def save_statistics_with_postgres_hook(
             error_counts,
             gx_success,
             gx_failed_expectations,
-            gx_report_path
+            gx_report_path,
+            report_url
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, %s)
         RETURNING id, criticality;
         """,
         parameters=(
@@ -196,6 +178,7 @@ def save_statistics_with_postgres_hook(
             summary.gx_success,
             summary.gx_failed_expectations,
             summary.gx_report_path,
+            public_report_url(summary.gx_report_path),
         ),
     )
     return {
@@ -232,10 +215,7 @@ def build_alert_message(validation_result: dict[str, Any]) -> dict:
         error_summary += (
             "; missing columns: " + ", ".join(summary["missing_columns"])
         )
-    report_url = data_docs_report_url(
-        summary.get("gx_report_path"),
-        os.getenv("DATA_DOCS_PUBLIC_URL", DEFAULT_DATA_DOCS_URL),
-    )
+    report_url = public_report_url(summary.get("gx_report_path"))
     report_label = (
         report_url or summary.get("gx_report_path") or "not available"
     )

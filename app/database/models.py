@@ -4,7 +4,11 @@ from datetime import datetime, timezone
 
 from sqlalchemy import Boolean, DateTime, Float, Integer, String, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.types import JSON
+
+# JSONB in Postgres (what the migrations create); plain JSON for SQLite tests.
+JSONType = JSON().with_variant(JSONB(), "postgresql")
 
 
 class Base(DeclarativeBase):
@@ -18,7 +22,8 @@ class Prediction(Base):
     prediction: Mapped[float] = mapped_column(Float, nullable=False)
     source: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     model_name: Mapped[str] = mapped_column(String(128), nullable=False)
-    features: Mapped[dict] = mapped_column(JSON, nullable=False)
+    model_version: Mapped[str | None] = mapped_column(String(32), index=True)
+    features: Mapped[dict] = mapped_column(JSONType, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -46,14 +51,15 @@ class IngestionStat(Base):
         nullable=False,
         index=True,
     )
-    missing_columns: Mapped[list] = mapped_column(JSON, nullable=False)
-    error_counts: Mapped[dict] = mapped_column(JSON, nullable=False)
+    missing_columns: Mapped[list] = mapped_column(JSONType, nullable=False)
+    error_counts: Mapped[dict] = mapped_column(JSONType, nullable=False)
     gx_success: Mapped[bool] = mapped_column(Boolean, nullable=False)
     gx_failed_expectations: Mapped[int] = mapped_column(
         Integer,
         nullable=False,
     )
     gx_report_path: Mapped[str | None] = mapped_column(String(1024))
+    report_url: Mapped[str | None] = mapped_column(String(1024))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

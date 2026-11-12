@@ -306,9 +306,6 @@ def test_save_statistics_can_use_postgres_hook(monkeypatch) -> None:
         def __init__(self, postgres_conn_id):
             calls.append(("conn_id", postgres_conn_id))
 
-        def run(self, sql):
-            calls.append(("run", "CREATE TABLE" in sql))
-
         def get_first(self, sql, parameters):
             calls.append(("insert", parameters))
             return (123, "high")
@@ -341,5 +338,6 @@ def test_save_statistics_can_use_postgres_hook(monkeypatch) -> None:
         "postgres_conn_id": "dsp_postgres",
     }
     assert calls[0] == ("conn_id", "dsp_postgres")
-    assert calls[1] == ("run", True)
-    assert calls[2][0] == "insert"
+    assert calls[1][0] == "insert"
+    # gx_report_path is outside a Data Docs site, so there is no public URL.
+    assert calls[1][1][-1] is None

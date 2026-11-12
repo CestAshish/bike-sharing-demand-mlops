@@ -133,6 +133,7 @@ def build_expectation_suite() -> ExpectationSuite:
 
 
 DATA_DOCS_SITE_DIR = "local_site"
+DEFAULT_DATA_DOCS_URL = "http://127.0.0.1:8081"
 
 
 def site_url_to_path(url: str) -> str:
@@ -157,6 +158,13 @@ def data_docs_report_url(report_path: str | None, base_url: str) -> str | None:
     if not relative:
         return None
     return f"{base_url.rstrip('/')}/{quote(relative)}"
+
+
+def public_report_url(report_path: str | None) -> str | None:
+    return data_docs_report_url(
+        report_path,
+        os.getenv("DATA_DOCS_PUBLIC_URL", DEFAULT_DATA_DOCS_URL),
+    )
 
 
 def run_gx_checkpoint(file_path: Path) -> tuple[bool, int, str | None]:
