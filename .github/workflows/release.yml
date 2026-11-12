@@ -1,0 +1,68 @@
+name: Release
+
+# Continuous delivery: every merge into main becomes a GitHub Release.
+# Minor bump by default; label the develop -> main pull request "major" or
+# "patch" to change that. Notes are generated from the merged pull requests.
+on:
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository with tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Skip commits that are already released
+        id: existing
+        run: |
+          if [ -n "$(git tag --points-at HEAD --list 'v*')" ]; then
+            echo "released=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Read the merged pull request labels
+        id: labels
+        if: steps.existing.outputs.released != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          labels=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq '[.[].labels[].name] | join(",")')
+          echo "labels=$labels" >> "$GITHUB_OUTPUT"
+
+      - name: Compute the next version
+        id: version
+        if: steps.existing.outputs.released != 'true'
+        env:
+          LABELS: ${{ steps.labels.outputs.labels }}
+        run: |
+          last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+          tag=$(python -m scripts.next_version --last "$last" --labels "$LABELS")
+          echo "Last release: ${last:-none}; next: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Create the GitHub release
+        if: steps.existing.outputs.released != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          gh release create "$TAG" --target "$GITHUB_SHA" \
+            --title "$TAG" --generate-notes
