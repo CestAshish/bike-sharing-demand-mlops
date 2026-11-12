@@ -4,6 +4,170 @@
   "groups": [
     {
       "orgId": 1,
+      "name": "data-quality",
+      "folder": "Bike Sharing",
+      "interval": "1m",
+      "rules": [
+        {
+          "uid": "dq-high-criticality",
+          "title": "High criticality ingestion",
+          "condition": "C",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 600,
+                "to": 0
+              },
+              "datasourceUid": "postgres-dsp",
+              "model": {
+                "refId": "A",
+                "datasource": {
+                  "type": "grafana-postgresql-datasource",
+                  "uid": "postgres-dsp"
+                },
+                "editorMode": "code",
+                "format": "time_series",
+                "rawQuery": true,
+                "rawSql": "SELECT now() AS time, count(*)::float AS value FROM v_ingestion_files WHERE criticality = 'high' AND time > now() - interval '5 minutes'",
+                "intervalMs": 60000,
+                "maxDataPoints": 43200
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "reduce",
+                "expression": "A",
+                "reducer": "last",
+                "settings": {
+                  "mode": "dropNN"
+                },
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                }
+              }
+            },
+            {
+              "refId": "C",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "C",
+                "type": "threshold",
+                "expression": "B",
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        0
+                      ]
+                    }
+                  }
+                ],
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                }
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "0s",
+          "labels": {
+            "team": "data"
+          },
+          "annotations": {
+            "summary": "At least one file in the last 5 minutes was high criticality (missing column or more than 50% invalid rows). Check the Data quality dashboard and its Data Docs report."
+          },
+          "isPaused": false
+        },
+        {
+          "uid": "dq-invalid-share",
+          "title": "Ingested data quality degrading",
+          "condition": "C",
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 600,
+                "to": 0
+              },
+              "datasourceUid": "postgres-dsp",
+              "model": {
+                "refId": "A",
+                "datasource": {
+                  "type": "grafana-postgresql-datasource",
+                  "uid": "postgres-dsp"
+                },
+                "editorMode": "code",
+                "format": "time_series",
+                "rawQuery": true,
+                "rawSql": "SELECT now() AS time, 100.0 * sum(invalid_rows) / NULLIF(sum(total_rows), 0) AS value FROM v_ingestion_files WHERE time > now() - interval '15 minutes'",
+                "intervalMs": 60000,
+                "maxDataPoints": 43200
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "reduce",
+                "expression": "A",
+                "reducer": "last",
+                "settings": {
+                  "mode": "dropNN"
+                },
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                }
+              }
+            },
+            {
+              "refId": "C",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "C",
+                "type": "threshold",
+                "expression": "B",
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        30
+                      ]
+                    }
+                  }
+                ],
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                }
+              }
+            }
+          ],
+          "noDataState": "OK",
+          "execErrState": "Error",
+          "for": "0s",
+          "labels": {
+            "team": "data"
+          },
+          "annotations": {
+            "summary": "More than 30% of rows ingested in the last 15 minutes were invalid."
+          },
+          "isPaused": false
+        }
+      ]
+    },
+    {
+      "orgId": 1,
       "name": "model-monitoring",
       "folder": "Bike Sharing",
       "interval": "1m",

@@ -129,6 +129,155 @@ def dashboard(uid, title, description, panels, annotations=()) -> dict:
     }
 
 
+CRITICALITY_COLOURS = {"none": GREEN, "low": YELLOW, "medium": ORANGE,
+                       "high": RED}
+
+
+def data_quality_dashboard() -> dict:
+    files = timeseries(
+        "Invalid rows per ingested file (%)",
+        "One point per ingested file. Green below 10% (none/low), orange "
+        "10-50% (medium), red above 50% (high) - the same cut-offs as the "
+        "criticality rules.",
+        """SELECT time, invalid_percent AS "invalid %"
+           FROM v_ingestion_files WHERE $__timeFilter(time) ORDER BY time""",
+        grid(0, 0), steps((GREEN, None), (ORANGE, 10), (RED, 50.01)),
+        unit="percent", minimum=0, maximum=100,
+    )
+    files["fieldConfig"]["defaults"]["custom"]["lineWidth"] = 1
+    categories = timeseries(
+        "Errors by category (5 min)",
+        "Invalid values per validation category: completeness (nulls), "
+        "validity (ranges), consistency (categories, duplicates, "
+        "holiday/workingday), schema (missing columns), type (non-numeric).",
+        """SELECT $__timeGroupAlias(time, '5m'), category AS metric,
+                  sum(error_count) AS value
+           FROM v_ingestion_errors
+           WHERE $__timeFilter(time) AND category <> 'other'
+           GROUP BY 1, 2 ORDER BY 1""",
+        grid(12, 0), steps((GREEN, None)), bars=True, stacked=True,
+        colour_by_threshold=False, show_thresholds=False,
+        overrides=[
+            color_override("completeness", "purple"),
+            color_override("validity", "orange"),
+            color_override("consistency", "blue"),
+            color_override("schema", "red"),
+            color_override("type", "yellow"),
+        ],
+    )
+    criticality = timeseries(
+        "Files by criticality (15 min)",
+        "How many ingested files fell into each criticality level. A growing "
+        "red share means incoming data is getting worse.",
+        """SELECT $__timeGroupAlias(time, '15m'), criticality AS metric,
+                  count(*) AS value
+           FROM v_ingestion_files WHERE $__timeFilter(time)
+           GROUP BY 1, 2 ORDER BY 1""",
+        grid(0, 8), steps((GREEN, None)), bars=True, stacked=True,
+        colour_by_threshold=False, show_thresholds=False,
+        overrides=[color_override(name, colour)
+                   for name, colour in CRITICALITY_COLOURS.items()],
+    )
+    share = timeseries(
+        "Invalid share of ingested rows (10 min)",
+        "Invalid rows / all rows ingested in each 10-minute window. Orange "
+        "above 10%, red above 30% (alert A2 fires above 30% over 15 min).",
+        """SELECT $__timeGroupAlias(time, '10m'),
+                  100.0 * sum(invalid_rows) / NULLIF(sum(total_rows), 0)
+                      AS "invalid rows %"
+           FROM v_ingestion_files WHERE $__timeFilter(time)
+           GROUP BY 1 ORDER BY 1""",
+        grid(12, 8), steps((GREEN, None), (ORANGE, 10), (RED, 30)),
+        unit="percent", minimum=0, maximum=100,
+    )
+    schema = {
+        "type": "state-timeline",
+        "title": "Schema breaks (missing required columns)",
+        "description": "Red when at least one file in the 5-minute window "
+                       "was missing a required column (schema category).",
+        "datasource": DATASOURCE,
+        "gridPos": grid(0, 16, 24, 5),
+        "targets": [target(
+            """SELECT $__timeGroupAlias(time, '5m'),
+                      max(CASE WHEN schema_break THEN 1 ELSE 0 END)
+                          AS "schema"
+               FROM v_ingestion_files WHERE $__timeFilter(time)
+               GROUP BY 1 ORDER BY 1"""
+        )],
+        "fieldConfig": {
+            "defaults": {
+                "color": {"mode": "thresholds"},
+                "thresholds": steps((GREEN, None), (RED, 1)),
+                "mappings": [{"type": "value", "options": {
+                    "0": {"text": "OK", "color": GREEN, "index": 0},
+                    "1": {"text": "missing column", "color": RED,
+                          "index": 1},
+                }}],
+                "custom": {"fillOpacity": 80, "lineWidth": 0},
+            },
+            "overrides": [],
+        },
+        "options": {"showValue": "never", "mergeValues": True,
+                    "rowHeight": 0.8, "legend": {"showLegend": False}},
+    }
+    table = {
+        "type": "table",
+        "title": "Latest medium and high criticality files",
+        "description": "Click a report to open its Great Expectations Data "
+                       "Docs page (served by nginx).",
+        "datasource": DATASOURCE,
+        "gridPos": grid(0, 21, 24, 9),
+        "targets": [target(
+            """SELECT time, file_name, criticality,
+                      invalid_rows, total_rows, invalid_percent,
+                      report_url AS report
+               FROM v_ingestion_files
+               WHERE $__timeFilter(time) AND criticality IN ('medium','high')
+               ORDER BY time DESC LIMIT 25""", fmt="table",
+        )],
+        "fieldConfig": {
+            "defaults": {"custom": {"align": "auto"}},
+            "overrides": [
+                {
+                    "matcher": {"id": "byName", "options": "criticality"},
+                    "properties": [
+                        {"id": "custom.cellOptions",
+                         "value": {"type": "color-background"}},
+                        {"id": "mappings", "value": [{
+                            "type": "value",
+                            "options": {
+                                name: {"color": colour, "index": index}
+                                for index, (name, colour) in enumerate(
+                                    CRITICALITY_COLOURS.items())
+                            },
+                        }]},
+                    ],
+                },
+                {
+                    "matcher": {"id": "byName", "options": "report"},
+                    "properties": [{"id": "links", "value": [{
+                        "title": "Open Data Docs report",
+                        "url": "${__value.raw}",
+                        "targetBlank": True,
+                    }]}],
+                },
+                {
+                    "matcher": {"id": "byName", "options": "invalid_percent"},
+                    "properties": [{"id": "unit", "value": "percent"}],
+                },
+            ],
+        },
+        "options": {"showHeader": True, "cellHeight": "sm"},
+    }
+    return dashboard(
+        "bike-data-quality",
+        "Bike Sharing - Ingested data quality",
+        "For the data operations team: quality of files ingested by the "
+        "bike_data_ingestion DAG, from the ingestion_stats table.",
+        [files, categories, criticality, share, schema, table],
+    )
+
+
 def drift_dashboard() -> dict:
     promotions = {
         "name": "Model promotions",
@@ -341,6 +490,30 @@ def rule(uid, title, team, sql, operator, value, summary, window=600,
 
 
 def alert_rules() -> dict:
+    data_rules = [
+        rule(
+            "dq-high-criticality", "High criticality ingestion", "data",
+            """SELECT now() AS time, count(*)::float AS value
+               FROM v_ingestion_files
+               WHERE criticality = 'high'
+                 AND time > now() - interval '5 minutes'""",
+            "gt", 0,
+            "At least one file in the last 5 minutes was high criticality "
+            "(missing column or more than 50% invalid rows). Check the "
+            "Data quality dashboard and its Data Docs report.",
+        ),
+        rule(
+            "dq-invalid-share", "Ingested data quality degrading", "data",
+            """SELECT now() AS time,
+                      100.0 * sum(invalid_rows) / NULLIF(sum(total_rows), 0)
+                          AS value
+               FROM v_ingestion_files
+               WHERE time > now() - interval '15 minutes'""",
+            "gt", 30,
+            "More than 30% of rows ingested in the last 15 minutes were "
+            "invalid.",
+        ),
+    ]
     ml_rules = [
         rule(
             "ml-temp-drift", "Significant temp drift (PSI)", "ml",
@@ -386,6 +559,8 @@ def alert_rules() -> dict:
     return {
         "apiVersion": 1,
         "groups": [
+            {"orgId": 1, "name": "data-quality", "folder": FOLDER,
+             "interval": "1m", "rules": data_rules},
             {"orgId": 1, "name": "model-monitoring", "folder": FOLDER,
              "interval": "1m", "rules": ml_rules},
         ],
@@ -394,7 +569,8 @@ def alert_rules() -> dict:
 
 def main() -> None:
     DASHBOARD_DIR.mkdir(parents=True, exist_ok=True)
-    for name, board in (("drift", drift_dashboard()),):
+    for name, board in (("data-quality", data_quality_dashboard()),
+                        ("drift", drift_dashboard())):
         path = DASHBOARD_DIR / f"{name}.json"
         path.write_text(json.dumps(board, indent=2) + "\n",
                         encoding="utf-8", newline="\n")
