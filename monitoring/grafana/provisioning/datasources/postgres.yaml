@@ -1,0 +1,19 @@
+# Read-only connection: grafana_reader can SELECT from the v_* views only.
+apiVersion: 1
+datasources:
+  - name: Bike Sharing DB
+    uid: postgres-dsp
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: postgres:5432
+    user: $GRAFANA_DB_USER
+    isDefault: true
+    editable: false
+    jsonData:
+      database: $POSTGRES_DB
+      sslmode: disable
+      postgresVersion: 1700
+      timescaledb: false
+      timeInterval: 1m
+    secureJsonData:
+      password: $GRAFANA_DB_PASSWORD
