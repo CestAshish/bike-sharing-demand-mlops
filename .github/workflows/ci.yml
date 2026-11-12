@@ -4,7 +4,7 @@ on:
   push:
     branches: ["develop", "main"]
   pull_request:
-    branches: ["develop"]
+    branches: ["develop", "main"]
 
 jobs:
   quality:
@@ -28,3 +28,14 @@ jobs:
 
       - name: Run tests
         run: pytest
+
+      - name: Validate Docker Compose file
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+
+      - name: Check generated Grafana and GX files are up to date
+        run: |
+          python -m scripts.build_grafana
+          python -m scripts.build_expectation_suite
+          git diff --exit-code -- monitoring app/validation/expectations
