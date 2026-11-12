@@ -29,3 +29,4 @@ data/archived_data/**/*.csv
 data/airflow_admin_passwords.json
 data/local_verification.json
 .DS_Store
+data/stage_state/
