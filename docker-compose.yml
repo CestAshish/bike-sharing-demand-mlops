@@ -31,6 +31,7 @@ x-airflow-common: &airflow-common
     TRAINING_API_URL: http://api:8000
     DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
     MLFLOW_TRACKING_URI: http://mlflow:5000
+    MLFLOW_RECORD_ENV_VARS_IN_MODEL_LOGGING: "false"
   volumes:
     - ./dags:/opt/airflow/dags
     - ./data:/opt/airflow/data
@@ -154,6 +155,20 @@ services:
   airflow-dag-processor:
     <<: *airflow-common
     command: ["airflow", "dag-processor"]
+
+  # One-shot: on a fresh registry, train v1 on base.csv and make it @champion.
+  # Does nothing when a champion already exists.
+  model-bootstrap:
+    <<: *airflow-common
+    restart: "no"
+    command: ["python", "-m", "scripts.bootstrap_champion"]
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully
+      mlflow:
+        condition: service_healthy
+      api:
+        condition: service_healthy
 
   mlflow:
     image: ghcr.io/mlflow/mlflow:v3.1.4
