@@ -1,444 +1,274 @@
 # Hourly Bike Sharing Demand Prediction
 
-This EPITA Data Science in Production project predicts hourly bike-rental
-demand and demonstrates a complete Defense 1 data pipeline and serving
-workflow.
+An end-to-end ML system for the EPITA Data Science in Production project. It
+predicts hourly bike-rental demand, validates every incoming data file,
+retrains itself when enough new labelled data arrives, promotes a new model
+only when it is better, and monitors data quality and drift in Grafana.
 
-## Defense 1 Components
+## What is in the box
 
-- HistGradientBoosting regression model loaded from a local file
-- FastAPI service for single and batch predictions
-- PostgreSQL storage for predictions and ingestion statistics
-- Streamlit multipage application for predictions and prediction history
-- Great Expectations validation, Checkpoint, and Data Docs
-- Airflow 3 ingestion DAG scheduled every minute
-- Airflow 3 prediction DAG scheduled every two minutes
-- Teams notifications for medium- and high-criticality data problems
-- Docker Compose orchestration
-- GitHub Actions with separate Flake8 and pytest steps
-
-## Dataset and Model
-
-The project uses the
-[UCI Bike Sharing Dataset](https://archive.ics.uci.edu/dataset/275/bike+sharing+dataset)
-and its `hour.csv` file. The target is `cnt`, the hourly number of bike
-rentals. The model uses a chronological 80/20 train/test split to avoid
-evaluating earlier observations with knowledge of later observations.
+| Area | Components |
+| --- | --- |
+| Serving | FastAPI (`/predict`, `/past-predictions`, `/model-status`, `/reload-model`), Streamlit app |
+| Data pipeline | Airflow 3 ingestion DAG (every minute) with Great Expectations validation and Data Docs served by nginx; prediction DAG (every 2 minutes) |
+| ML lifecycle | MLflow tracking server and model registry (`models:/BikeDemand@champion`); training DAG (every 10 minutes): load, train, save stats, evaluate, promote, reload API, archive |
+| Storage | PostgreSQL 17 with Alembic migrations: `predictions` (with `model_version`), `ingestion_stats`, `training_stats`, and monitoring views |
+| Monitoring | Two provisioned Grafana dashboards and five alert rules routed to two Teams channels |
+| Delivery | GitHub Actions CI (lint, tests, compose validation, generated files check) and CD (a GitHub Release on every merge to `main`) |
 
 ## Architecture
 
-The Streamlit application and scheduled prediction DAG send feature data to
-FastAPI. FastAPI loads the model once at startup, makes predictions, and saves
-the predictions and their features through SQLAlchemy. The ingestion DAG reads
-one file from `data/raw_data`, validates it with Great Expectations, saves
-summary statistics with Airflow's PostgresHook, sends alerts when required,
-and routes rows to `good_data` or `bad_data`. The prediction DAG sends all new
-good rows to FastAPI in one batch request.
-
-## Prerequisites
-
-- Git
-- Docker Desktop with Docker Compose v2
-- Python 3.12 for dataset and test scripts
-- A Microsoft Teams workflow webhook for alert delivery
-
-Confirm the required versions:
-
-```bash
-docker --version
-docker compose version
-python3.12 --version
+```mermaid
+flowchart LR
+  RAW[data/raw_data] -->|every 1 min| ING[ingestion DAG<br/>GX validation]
+  ING --> GOOD[good_data] & BAD[bad_data]
+  ING -->|stats| PG[(PostgreSQL)]
+  ING -->|reports| DOCS[nginx Data Docs]
+  ING -->|medium/high| TQ[Teams: Data Quality Alerts]
+  GOOD -->|every 2 min| PRED[prediction DAG] -->|one batch| API
+  GOOD -->|every 10 min| TRAIN[training DAG]
+  TRAIN -->|runs, versions, @champion| MLF[MLflow]
+  TRAIN -->|training_stats| PG
+  TRAIN -->|POST /reload-model| API
+  TRAIN -->|rejected| TM[Teams: ML Alerts]
+  TRAIN --> ARCH[archived_data/vN]
+  WEB[Streamlit] --> API[FastAPI] -->|predictions + model_version| PG
+  API -->|load @champion| MLF
+  PG -->|read-only views| GRAF[Grafana] --> TQ & TM
 ```
 
-## Clone and Configure
+### Data lifecycle
+
+`hour.csv` is split once, in time order (`scripts/prepare_training_data.py`):
+
+| Slice | Rows | Period | Use |
+| --- | --- | --- | --- |
+| `data/training/base.csv` | 9,732 | Jan 2011 - mid-Feb 2012 | trains the first champion |
+| `data/training/incoming_pool.csv` | 4,171 | mid-Feb - early Aug 2012 | the only source of files staged into `raw_data` |
+| `data/training/test.csv` | 3,476 | early Aug - Dec 2012 | frozen test set, never ingested |
+
+Ingested files keep their real `cnt` label, so validated rows can be used for
+retraining. The prediction DAG sends only the 12 feature columns to the API.
+The candidate and the champion are always scored on the same `test.csv`
+rows, which makes the comparison fair. Because v1 never saw spring and summer
+2012, streaming the pool produces genuine drift (warmer temperatures, higher
+demand), and retraining on it genuinely lowers test RMSE.
+
+### Training and promotion
+
+The `bike_model_training` DAG:
+
+```
+load_data → train_model → save_training_stats → evaluate_candidate → promote_to_champion ─┬→ notify_api_reload
+                                                                                           └→ archive_data
+```
+
+- **load_data** skips the run unless `good_data` holds at least
+  `MIN_NEW_TRAINING_ROWS` labelled rows not used by an earlier finished run.
+  With `RETRAIN_REQUIRE_DRIFT=true` (bonus) it also requires the temp PSI over
+  the last hour to reach `DRIFT_PSI_THRESHOLD`. Training data = base +
+  archived + new good data; overlap with the test set is an error.
+- **train_model** fits the same HistGradientBoosting pipeline as v1 and logs
+  parameters, the model, its signature and an input example to MLflow,
+  registering a new version of `BikeDemand`.
+- **save_training_stats** stores feature and target statistics (temp, hum,
+  windspeed histograms on fixed bins; weathersit and season shares; cnt mean,
+  std and percentiles) as a `pending` row. Only a promoted row becomes a
+  drift baseline.
+- **evaluate_candidate** compares test RMSE with the champion's (candidate
+  must be equal or better) and checks that the median inference time for 256
+  rows is below `MAX_INFERENCE_MS`. With no champion (first run) only the
+  latency check applies. Results go to MLflow metrics and tags. A rejection
+  sends an Adaptive Card to the ML Alerts channel and marks the run
+  `rejected`, which also skips promotion, reload and archiving.
+- **promote_to_champion** moves `@champion` and flips `is_champion` in one
+  database transaction; if the database update fails, the alias is rolled
+  back.
+- **notify_api_reload** calls `/reload-model` and checks that the API now
+  serves the promoted version. The API loads the new model first and then
+  swaps it under a lock, so there is no downtime; if loading fails, the old
+  model keeps serving.
+- **archive_data** moves the hash-checked training files to
+  `data/archived_data/vN/`.
+
+On a fresh stack the one-shot `model-bootstrap` service trains v1 on
+`base.csv` and makes it the champion. Until then the API starts, `/health`
+is healthy and `/predict` answers 503.
+
+### Monitoring
+
+Grafana reads PostgreSQL as `grafana_reader`, a role that can only `SELECT`
+from the `v_*` views created by migration `0004_monitoring_views`. Everything
+is provisioned from files in `monitoring/grafana` (generated by
+`scripts/build_grafana.py`), refreshes every 30 seconds and shows the last
+3 hours by default.
+
+**Ingested data quality** (data operations team): invalid rows per file with
+the criticality cut-offs as thresholds; errors per category (completeness,
+validity, consistency, schema, type) in 5-minute buckets; files per
+criticality in 15-minute buckets; invalid share of rows per 10 minutes;
+a schema-break timeline; and the latest problem files with a link to their
+Data Docs report.
+
+**Data drift and predictions** (ML engineers): each prediction is compared
+with the training statistics of the model version that made it. Panels show
+the temp mean against the training mean and band, its shift in standard
+deviations, its PSI (0.1 / 0.25 thresholds), the weathersit mix and its
+largest share difference, the shift of mean predicted demand against the
+training target mean, prediction spread, the share of implausible
+predictions, and a table of training runs. Promotions appear as annotations.
+
+| Alert | Rule | Channel |
+| --- | --- | --- |
+| High criticality ingestion | a `high` file in the last 5 min | Data Quality Alerts |
+| Ingested data quality degrading | more than 30% invalid rows over 15 min | Data Quality Alerts |
+| Significant temp drift | PSI above 0.25 in the last two 10-min windows | ML Alerts |
+| Model predictions nearly constant | prediction std below 5 over 30 min (20+ predictions) | ML Alerts |
+| Predicted demand far from training | mean shift beyond 60% in the latest window | ML Alerts |
+
+## Run it
+
+Prerequisites: Git, Docker Desktop (Compose v2, Linux containers; about 8 GB
+of memory for Docker), and Python 3.12 for tests and scripts.
 
 ```bash
 git clone https://github.com/CestAshish/bike-sharing-mlops.git
 cd bike-sharing-mlops
-cp .env.docker.example .env
+cp .env.example .env
 ```
 
-The final defense must run from the default `main` branch. Team members testing
-work before the final release should explicitly switch to `develop`.
+Edit `.env`: replace every `replace-...` value (letters and digits avoid URL
+encoding problems), and set the two Teams Workflows webhook URLs
+(`TEAMS_WEBHOOK_URL` for Data Quality Alerts, `ML_ALERT_WEBHOOK_URL` for ML
+Alerts). In Teams, create each one with the workflow "Post to a channel when
+a webhook request is received". Never commit `.env`.
 
-Edit `.env` and replace both `change-me` values with local passwords. Keep the
-password in `DATABASE_URL` identical to `POSTGRES_PASSWORD`. Add the Teams
-workflow URL locally:
-
-```env
-POSTGRES_PASSWORD=your-local-postgres-password
-DATABASE_URL=postgresql://dsp:your-local-postgres-password@postgres:5432/dsp
-AIRFLOW_API_SECRET_KEY=your-long-random-airflow-api-secret
-AIRFLOW_JWT_SECRET=your-long-random-airflow-jwt-secret
-GRAFANA_ADMIN_PASSWORD=your-local-grafana-password
-TEAMS_WEBHOOK_URL=https://your-private-teams-workflow-url
-```
-
-The two Airflow secrets must be shared by every Airflow container. Without
-them, Airflow 3 rejects task-execution tokens and DAG tasks fail before their
-Python functions start.
-
-Never commit `.env` or the real webhook URL.
-
-## Start the Complete Application
-
-Make sure Docker Desktop is running, then execute:
+Without webhook URLs, DAG alerts are skipped and Grafana posts to the local
+`alert-sink` service instead. It records payloads at
+http://127.0.0.1:18090/alerts and never sends anything to Teams. To test the
+DAG alerts locally too, set the two URLs to
+`http://alert-sink:8090/data-quality` and `http://alert-sink:8090/ml`.
 
 ```bash
 docker compose up -d --build
 docker compose ps
 ```
 
-Wait until PostgreSQL, FastAPI, Streamlit, and the Airflow API server report
-healthy. The first build can take several minutes.
+The first start downloads the dataset, migrates the database, trains v1 and
+promotes it (`docker compose logs model-bootstrap`). Then unpause the DAGs:
 
-## Service URLs
+```bash
+docker compose exec airflow-scheduler airflow dags unpause bike_data_ingestion
+docker compose exec airflow-scheduler airflow dags unpause bike_demand_prediction
+docker compose exec airflow-scheduler airflow dags unpause bike_model_training
+```
 
 | Service | URL | Login |
 | --- | --- | --- |
-| Streamlit | http://127.0.0.1:8501 | None |
-| FastAPI docs | http://127.0.0.1:8000/docs | None |
-| Airflow 3 | http://127.0.0.1:8080 | User: `admin` |
-| Data Docs | http://127.0.0.1:8081 | None |
-| Grafana | http://127.0.0.1:3000 | Values from `.env` |
+| Streamlit | http://127.0.0.1:8501 | none |
+| FastAPI docs | http://127.0.0.1:8000/docs | none |
+| Model status | http://127.0.0.1:8000/model-status | none |
+| Airflow | http://127.0.0.1:8080 | `admin`, password in `data/airflow_admin_passwords.json` |
+| MLflow | http://127.0.0.1:15000 | none |
+| Grafana | http://127.0.0.1:3000 | `GRAFANA_ADMIN_*` from `.env` |
+| Data Docs | http://127.0.0.1:8081 | none (403 until the first ingestion) |
+| Local alert capture | http://127.0.0.1:18090/alerts | none |
 
-Airflow's Simple Auth Manager generates the administrator password at startup.
-Read it with:
+Stop with `docker compose stop` or `docker compose down`. Keep the volumes:
+`docker compose down -v` deletes the database, the MLflow registry and all
+monitoring history.
+
+## Generate data and monitoring history
+
+Dashboards need real history produced by the pipeline. Stage files from the
+incoming pool, one per minute, with a share of them corrupted:
 
 ```bash
-docker compose exec airflow-api-server \
-  cat /opt/airflow/simple_auth_manager_passwords.json.generated
+python -m scripts.stage_raw_data --files 120 --every 60 --error-rate 0.3
 ```
 
-MLflow is containerized for the complete project architecture but is not used
-for Defense 1 model serving and is not exposed on a host port.
+Each file has 10 labelled rows. Ingestion validates it, the prediction DAG
+scores the good rows, and once `MIN_NEW_TRAINING_ROWS` new rows are in
+`good_data` the training DAG retrains. For a drift episode, stage only
+summer 2012:
 
-On completely new Docker volumes, Data Docs can return HTTP 403 until the
-first ingestion run generates a Great Expectations report. Open it after that
-run; the report directory is intentionally empty before validation.
+```bash
+python -m scripts.stage_raw_data --files 30 --every 60 --months 6,7,8
+```
 
-## Local Python Environment
+Other scripts:
 
-The Docker application does not require a host Python environment. Create one
-when running dataset scripts or tests locally:
+| Command | Purpose |
+| --- | --- |
+| `python -m scripts.download_dataset` | download the UCI dataset to `data/raw` |
+| `python -m scripts.prepare_training_data` | create the three fixed slices |
+| `python -m scripts.bootstrap_champion` | train and promote v1 if there is no champion |
+| `python -m scripts.split_dataset data/training/incoming_pool.csv data/raw_data 30` | 30 clean 10-row files (test rows always excluded). It can use rows reserved for the demo, so use `stage_raw_data` for history |
+| `python -m scripts.generate_data_errors IN OUT ...` | inject chosen error types into a file |
+| `python -m scripts.prepare_defense_demo` | write a new set of the five demo files in `demo_data/defense1`, using fresh reserved rows |
+| `python -m scripts.build_expectation_suite` | regenerate the committed GX suite after changing the rules |
+| `python -m scripts.build_grafana` | regenerate dashboards and alert rules |
+
+The Great Expectations suite is a reviewed artifact,
+`app/validation/expectations/bike_sharing_ingestion_suite.json`; ingestion
+loads it at runtime rather than building expectations in code.
+
+## Demo files
+
+`demo_data/defense1` holds five 10-row files from the incoming pool, with
+expected results in `manifest.json`: `01_all_invalid.csv` (high, 10 bad rows,
+alert), three clean files (10 good rows each), and `05_mixed.csv` (medium,
+7 good and 3 bad, alert). Copy one at a time into `data/raw_data`.
+
+Their rows are kept out of `stage_raw_data`, together with a reserve of 300
+more pool rows (`data/stage_state/demo_reserve.json`), so generating history
+does not use them up. A rehearsal does: rows used for training no longer count
+as new, and the prediction DAG skips files it has already scored. After each
+rehearsal, run `python -m scripts.prepare_defense_demo` for a new set. The
+reserve holds six sets.
+
+The Defense 2 walkthrough is in [docs/DEFENSE2.md](docs/DEFENSE2.md).
+
+## Database migrations
+
+The schema is owned by Alembic (`app/database/migrations`). The `db-migrate`
+service runs `alembic upgrade head` and then syncs the Grafana role before
+the API, Airflow and Grafana start. The baseline migration is idempotent, so
+an older database converges with a fresh one. To add a change, write a new
+revision in `app/database/migrations/versions`.
+
+## Development
 
 ```bash
 python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-```
-
-On Windows PowerShell, activate it with:
-
-```powershell
-.venv\Scripts\Activate.ps1
-```
-
-## Dataset Scripts
-
-Download and extract the UCI dataset:
-
-```bash
-python -m scripts.download_dataset
-```
-
-Split the dataset once, chronologically, into `data/training/base.csv`
-(Jan 2011 to mid-Feb 2012, trains the first model), `incoming_pool.csv`
-(mid-Feb to early Aug 2012, the only source for ingestion files) and
-`test.csv` (early Aug to Dec 2012, the frozen evaluation set):
-
-```bash
-python -m scripts.prepare_training_demo
-```
-
-Create 30 labelled ingestion files with exactly 10 rows each. Files keep
-`cnt` so validated rows can be used for retraining; the prediction DAG sends
-only the feature columns to the API. Rows in `data/training/test.csv` are
-always excluded (`--holdout` changes the path):
-
-```bash
-python -m scripts.split_dataset data/training/incoming_pool.csv data/raw_data 30
-```
-
-Create a reproducible corrupted file:
-
-```bash
-python -m scripts.generate_data_errors \
-  data/raw_data/batch_001.csv \
-  data/raw_data/corrupted_batch.csv \
-  --null-probability 0.2 \
-  --range-probability 0.2 \
-  --category-probability 0.2 \
-  --type-probability 0.2 \
-  --duplicate-probability 0.2 \
-  --inconsistency-probability 0.2 \
-  --outlier-probability 0.2 \
-  --schema-probability 0 \
-  --seed 42
-```
-
-Use `--drop-column` to force a high-criticality missing-column scenario.
-
-## Defense Demo Files
-
-Five prepared files are stored in `demo_data/defense1`. Every CSV contains
-exactly 10 rows. Regenerate them from `data/training/incoming_pool.csv`
-with:
-
-```bash
-python -m scripts.prepare_defense_demo
-```
-
-Keep the files outside `data/raw_data` until their demo step. Copy only one
-file at a time:
-
-```bash
-cp demo_data/defense1/01_all_invalid.csv data/raw_data/
-```
-
-The expected outcomes are recorded in
-`demo_data/defense1/manifest.json`:
-
-- `01_all_invalid.csv`: high criticality, 10 bad rows, Teams alert
-- `02_clean.csv`: 10 good rows, no alert
-- `03_clean.csv`: 10 good rows, no alert
-- `04_clean.csv`: 10 good rows, no alert
-- `05_mixed.csv`: medium criticality, 7 good and 3 bad rows, Teams alert
-
-## Airflow DAGs
-
-The DAGs are paused after a fresh installation. Unpause them in the Airflow UI
-or run:
-
-```bash
-docker compose exec airflow-scheduler \
-  airflow dags unpause bike_data_ingestion
-docker compose exec airflow-scheduler \
-  airflow dags unpause bike_demand_prediction
-```
-
-The ingestion DAG runs every minute and contains:
-
-1. `read_data`
-2. `validate_data`
-3. `save_statistics`
-4. `send_alerts`
-5. `split_and_save_data`
-
-The last three tasks run in parallel after validation. Teams notifications are
-sent only for medium or high criticality.
-
-The prediction DAG runs every two minutes and contains:
-
-1. `check_for_new_data`
-2. `make_predictions`
-
-It combines all new good-data rows into one FastAPI batch request. It does not
-move or delete files from `good_data`.
-
-Prediction state tracks each file path and its SHA-256 content hash. Reusing a
-filename with different content therefore creates new prediction work; unchanged
-files are not repeated. Legacy path-only state is migrated on first use by
-snapshotting the files currently present. Changes made before that first snapshot
-cannot be distinguished from previously processed content.
-
-When there is no new data, both prediction tasks are skipped. Airflow 3 reports
-the overall DAG run as successful: its native DAG-run states do not include
-`skipped`. Task-level skipping is the supported no-work behavior.
-
-Validation requires a successful Great Expectations checkpoint execution and a
-generated Data Docs report. Infrastructure/report-generation errors fail
-`validate_data` visibly; they are not silently treated as successful validation.
-After fixing the underlying problem, clear/retry `validate_data` and its
-downstream tasks while preserving `read_data` and its original CSV XCom payload.
-Invalid dataset values are normal validation results and are still routed to
-`bad_data`; they do not represent an infrastructure failure.
-
-## Defense 1 Demonstration Order
-
-1. Show all Docker containers running with `docker compose ps`.
-2. Make a single prediction in Streamlit.
-3. Upload a feature-only CSV for a batch prediction.
-4. Show both records on the Past Predictions page.
-5. Copy `01_all_invalid.csv` into `raw_data` and trigger ingestion.
-6. Show high criticality, the Teams alert, database statistics, rendered Data
-   Docs, and all rows in `bad_data`.
-7. Copy `05_mixed.csv` and show the seven/three good/bad split.
-8. Copy the three clean files and run ingestion for each one.
-9. Trigger the prediction DAG and show scheduled predictions in Streamlit.
-10. Trigger it again without new files and show that no data is reprocessed.
-
-Data Docs are generated by Great Expectations, not handwritten HTML. Open the
-report through http://127.0.0.1:8081 after an ingestion run.
-
-## Tests and Continuous Integration
-
-Run the same checks used by GitHub Actions:
-
-```bash
+.venv/bin/python -m pip install -r requirements.txt   # Windows: .venv\Scripts\python.exe
 python -m flake8 .
 python -m pytest -q
 docker compose config --quiet
 ```
 
-GitHub Actions runs linting and tests as separate steps for pull requests into
-`develop`.
+Tests run without Docker: the API uses a temporary SQLite database, and the
+training tests use a temporary MLflow file store.
 
-## Git Workflow
+## Git workflow and releases
 
-- `main`: stable defense releases only
-- `develop`: integrated and tested development code
-- `feature/*`: one feature created from the latest `develop`
+- `main`: released versions only; every merge creates a GitHub Release
+- `develop`: integration branch
+- `feature/*`: one change, opened as a pull request into `develop`
 
-Do not commit directly to `main` or `develop`. Open a pull request into
-`develop`, wait for CI, squash-merge, and delete the completed feature branch.
-Create the `develop` to `main` pull request only after the final defense
-rehearsal.
-
-## Stop or Reset
-
-Stop containers while preserving database and service volumes:
-
-```bash
-docker compose down
-```
-
-Completely reset all containers and named volumes:
-
-```bash
-docker compose down -v --remove-orphans
-```
-
-The reset command deletes PostgreSQL, Airflow, Grafana, and MLflow state. Use it
-only when a clean environment is intended. If PostgreSQL credentials change,
-perform a volume reset before restarting.
+The release workflow bumps the minor version by default. Label the
+`develop` to `main` pull request `major` or `patch` to change the bump.
+`v1.0.0` is the Defense 1 baseline.
 
 ## Troubleshooting
 
-Check service status and logs:
-
 ```bash
 docker compose ps
-docker compose logs --tail=100 api
-docker compose logs --tail=100 airflow-api-server
+docker compose logs --tail=100 db-migrate model-bootstrap api
 docker compose logs --tail=100 airflow-scheduler
+curl http://127.0.0.1:8000/model-status
 ```
 
-Confirm FastAPI readiness:
-
-```bash
-curl http://127.0.0.1:8000/health
-```
-
-List loaded DAGs:
-
-```bash
-docker compose exec airflow-scheduler airflow dags list
-```
-
-If a port is already occupied, stop the application using that port before
-starting this Compose project. If a container was built before a code change,
-run `docker compose up -d --build` again.
-
-## Defense 2 Setup
-
-Use this after all reviewed D2 PRs are integrated. Prerequisites: Git,
-Python 3.12, Docker Desktop using Linux containers (Windows: WSL 2 backend).
-This Mac rehearsal uses about 8 GB allocated to Docker. Allow adequate memory
-and run one full stack at a time; Airflow parallelism is capped at four.
-Run commands from the repository root. Preserve an existing .env/data volumes.
-
-```sh
-# Mac Terminal: create environment, install, download original data
-python3.12 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m scripts.download_dataset
-cp -n .env.example .env
-```
-
-```powershell
-# Windows PowerShell: activation/policy changes are not required
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m scripts.download_dataset
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-```
-
-Edit .env: database/Grafana passwords and long random Airflow secrets.
-Alphanumeric or hex passwords avoid URL-encoding mistakes in the database DSN.
-Compose derives DATABASE_URL; do not add a conflicting stale value to .env.
-When reusing Postgres volumes, retain the existing credentials: changing .env
-does not update stored database passwords. Never reset volumes without approval.
-Use .env.example for D2, not the older .env.docker.example template.
-
-```sh
-docker compose config --quiet
-docker compose up -d --build
-docker compose ps
-docker compose exec -T airflow-scheduler python -m scripts.prepare_training_demo
-```
-
-Wait for API schema initialization. /health checks the process; /model-status
-checks whether a model is loaded. On a FRESH registry only, bootstrap once:
-
-```sh
-docker compose exec -T airflow-scheduler python -c "from app.training.lifecycle import run_training; print(run_training(bootstrap=True))"
-```
-
-Training uses real cnt labels and a fixed chronological held-out test set.
-Candidate RMSE must match/beat champion on those SAME rows and inference must
-be below MAX_INFERENCE_MS (up-to-256-row batch). Pending attempts can recover;
-completed rejections do not retrain endlessly without new rows. Rejected files
-remain available. After promotion, reload and archival run in parallel.
-
-Grafana needs TWO distinct alert destinations before provisioning:
-- Real mode: Teams Workflows URLs in TEAMS_WEBHOOK_URL (Data Quality Alerts)
-  and ML_ALERT_WEBHOOK_URL (ML Alerts). Verify payload compatibility AND actual
-  channel messages. Do not assume HTTP success proves Teams delivery.
-- Local rehearsal only: set the two values to
-  http://alert-sink:8090/data-quality and http://alert-sink:8090/ml, then run
-  docker compose --profile local-alert-test up -d --build
-  This captures HTTP payloads locally; it does NOT send Microsoft Teams messages.
-  Captured records: http://127.0.0.1:18090/alerts. Never claim this as real Teams.
-
-Provision the intended local Grafana (requires the selected URLs in .env):
-
-```sh
-# Mac
-docker compose run --rm --no-deps -v "$PWD:/work" -w /work api python -m scripts.provision_monitoring
-```
-
-```powershell
-# Windows PowerShell
-docker compose run --rm --no-deps -v "${PWD}:/work" -w /work api python -m scripts.provision_monitoring
-```
-
-Turn on ingestion, prediction and training DAGs in Airflow. To stage NEW
-labelled files on a FRESH training pool:
-
-```sh
-docker compose exec -T airflow-scheduler python -m scripts.prepare_training_demo --stage 5 --offset 0
-```
-
-Use unused offsets subsequently. Ingestion validates raw_data; training checks
-for enough new labelled good_data. Feature-only files remain inference inputs.
-During a controlled demo, wait for ingestion AND one prediction cycle before
-triggering retraining, since successful training can archive the good CSVs.
-
-Default browser addresses (optional *_PORT variables can override host ports):
-Streamlit http://127.0.0.1:8501; API http://127.0.0.1:8000/docs;
-model status http://127.0.0.1:8000/model-status; Airflow http://127.0.0.1:8080;
-MLflow http://127.0.0.1:15000; Grafana http://127.0.0.1:3000;
-Data Docs http://127.0.0.1:8081. Docker uses internal service names/ports.
-Update DATA_DOCS_PUBLIC_URL if DOCS_PORT changes. Grafana credentials are in
-.env; Airflow uses admin and data/airflow_admin_passwords.json (ignored by Git).
-
-Use virtual-environment Python to run flake8 and pytest separately. Unit tests
-are isolated from live demo data. Also verify real Docker DAG/network behavior.
-The semantic-version helper is dry-run only; release.yml performs real CD on
-an approved develop -> main merge. Rehearse that in an approved test repo first.
-Before defense: retain D1, collect genuine monitoring history, prepare five
-ingestion demos outside raw_data, clean good_data/bad_data for the demo without
-deleting database history, and prepare two computers plus the two-slide PDF.
-Stop safely with docker compose stop; do not delete persistent volumes.
+If `/predict` answers 503, check `model-bootstrap` and run
+`docker compose run --rm model-bootstrap` once MLflow is healthy. If a
+container was built before a code change, run `docker compose up -d --build`.
