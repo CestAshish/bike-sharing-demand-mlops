@@ -12,10 +12,13 @@ Recommended order:
 3. `02_clean.csv`, `03_clean.csv`, and `04_clean.csv` demonstrate clean
    ingestion and provide data for scheduled predictions.
 
-`manifest.json` records the expected result for every file. Regenerate the
-files from the labelled incoming pool (never the frozen test set) with:
+`manifest.json` records the expected result for every file.
+
+These rows are kept out of history staging, but a rehearsal uses them up. After
+each rehearsal, write a new set from the rows reserved in the labelled incoming
+pool (never the frozen test set):
 
 ```bash
-python -m scripts.prepare_training_demo
+python -m scripts.prepare_training_data
 python -m scripts.prepare_defense_demo
 ```

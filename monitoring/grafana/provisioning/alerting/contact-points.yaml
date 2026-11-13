@@ -1,0 +1,24 @@
+# One Teams channel per audience. URLs come from .env through compose
+# (TEAMS_WEBHOOK_URL / ML_ALERT_WEBHOOK_URL, else the local alert-sink).
+apiVersion: 1
+contactPoints:
+  - orgId: 1
+    name: Data Quality Alerts
+    receivers:
+      - uid: teams-data-quality
+        type: teams
+        disableResolveMessage: false
+        settings:
+          url: $DATA_QUALITY_WEBHOOK_URL
+          title: '{{ template "default.title" . }}'
+          sectiontitle: Bike sharing - data quality
+  - orgId: 1
+    name: ML Alerts
+    receivers:
+      - uid: teams-ml
+        type: teams
+        disableResolveMessage: false
+        settings:
+          url: $ML_WEBHOOK_URL
+          title: '{{ template "default.title" . }}'
+          sectiontitle: Bike sharing - model monitoring

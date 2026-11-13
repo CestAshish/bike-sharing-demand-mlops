@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import os
 
@@ -218,3 +219,18 @@ def test_negative_fractional_and_impossible_labels_are_invalid() -> None:
     assert invalid == {0, 1, 2}
     assert counts["invalid_range"] == 2
     assert counts["invalid_numeric_type"] == 1
+
+
+def test_committed_suite_matches_validation_rules() -> None:
+    from scripts.build_expectation_suite import suite_document
+
+    committed = json.loads(bike_data.SUITE_PATH.read_text(encoding="utf-8"))
+    assert committed == suite_document()
+
+
+def test_runtime_suite_is_loaded_from_artifact() -> None:
+    suite = bike_data.load_expectation_suite()
+    assert suite.name == bike_data.SUITE_NAME
+    assert len(suite.expectations) == len(
+        bike_data.build_expectation_suite().expectations
+    )

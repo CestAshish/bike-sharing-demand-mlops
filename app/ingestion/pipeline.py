@@ -6,7 +6,11 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy.orm import Session
 
-from app.validation.bike_data import ValidationSummary, validate_bike_data
+from app.validation.bike_data import (
+    ValidationSummary,
+    public_report_url,
+    validate_bike_data,
+)
 
 if TYPE_CHECKING:
     from app.database.models import IngestionStat
@@ -37,6 +41,7 @@ def save_statistics(
         gx_success=summary.gx_success,
         gx_failed_expectations=summary.gx_failed_expectations,
         gx_report_path=summary.gx_report_path,
+        report_url=public_report_url(summary.gx_report_path),
     )
     db.add(stat)
     db.commit()

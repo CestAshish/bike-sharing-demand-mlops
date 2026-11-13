@@ -9,6 +9,10 @@ x-airflow-common: &airflow-common
     AIRFLOW__CORE__PARALLELISM: "4"
     AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: "4"
     AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    # Importing Great Expectations on a cold start can exceed the 30 s
+    # default, and a timed-out DAG file is silently missing from the UI.
+    AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT: "120"
+    AIRFLOW__DAG_PROCESSOR__DAG_FILE_PROCESSOR_TIMEOUT: "180"
     AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
     AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: admin:admin
     AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/data/airflow_admin_passwords.json
@@ -26,6 +30,9 @@ x-airflow-common: &airflow-common
     PREDICTION_API_URL: http://api:8000
     TRAINING_API_URL: http://api:8000
     DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    GX_PROJECT_ROOT: /opt/airflow/data/gx
+    MLFLOW_TRACKING_URI: http://mlflow:5000
+    MLFLOW_RECORD_ENV_VARS_IN_MODEL_LOGGING: "false"
   volumes:
     - ./dags:/opt/airflow/dags
     - ./data:/opt/airflow/data
@@ -33,6 +40,8 @@ x-airflow-common: &airflow-common
   depends_on:
     postgres:
       condition: service_healthy
+    db-migrate:
+      condition: service_completed_successfully
     airflow-init:
       condition: service_completed_successfully
 
@@ -54,6 +63,20 @@ services:
       timeout: 3s
       retries: 10
 
+  # One-shot: apply Alembic migrations, then sync the Grafana read-only role.
+  db-migrate:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    command: ["sh", "-c", "alembic upgrade head && python -m app.database.grafana_role"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
   api:
     build:
       context: .
@@ -62,9 +85,12 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      MLFLOW_TRACKING_URI: http://mlflow:5000
     depends_on:
       postgres:
         condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
       mlflow:
         condition: service_healthy
     healthcheck:
@@ -131,6 +157,20 @@ services:
     <<: *airflow-common
     command: ["airflow", "dag-processor"]
 
+  # One-shot: on a fresh registry, train v1 on base.csv and make it @champion.
+  # Does nothing when a champion already exists.
+  model-bootstrap:
+    <<: *airflow-common
+    restart: "no"
+    command: ["python", "-m", "scripts.bootstrap_champion"]
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully
+      mlflow:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
   mlflow:
     image: ghcr.io/mlflow/mlflow:v3.1.4
     restart: unless-stopped
@@ -165,11 +205,23 @@ services:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
       GF_SERVER_ROOT_URL: http://127.0.0.1:${GRAFANA_PORT:-3000}/
+      GF_USERS_DEFAULT_THEME: light
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/data-quality.json
+      GRAFANA_DB_USER: grafana_reader
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      # Unset webhooks fall back to the local capture service.
+      DATA_QUALITY_WEBHOOK_URL: ${TEAMS_WEBHOOK_URL:-http://alert-sink:8090/data-quality}
+      ML_WEBHOOK_URL: ${ML_ALERT_WEBHOOK_URL:-http://alert-sink:8090/ml}
     volumes:
       - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
     depends_on:
       postgres:
         condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
     ports:
       - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
 
@@ -181,8 +233,9 @@ services:
     ports:
       - "127.0.0.1:${DOCS_PORT:-8081}:80"
 
+  # Local stand-in for Teams: captures webhook payloads at /alerts. It never
+  # forwards anything to Microsoft Teams.
   alert-sink:
-    profiles: ["local-alert-test"]
     build:
       context: .
       dockerfile: docker/api.Dockerfile

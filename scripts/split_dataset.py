@@ -25,7 +25,7 @@ DEFAULT_COLUMNS = [
 ]
 ROWS_PER_FILE = 10
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-# Frozen evaluation rows from scripts.prepare_training_demo; never ingest them.
+# Frozen evaluation rows from scripts.prepare_training_data; never ingest them.
 DEFAULT_HOLDOUT_PATH = PROJECT_ROOT / "data" / "training" / "test.csv"
 
 

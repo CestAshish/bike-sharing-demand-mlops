@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -86,6 +87,11 @@ CATEGORY_RULES = {
 }
 INTEGER_COLUMNS = ["instant", "cnt", *CATEGORY_RULES]
 
+SUITE_NAME = "bike_sharing_ingestion_suite"
+SUITE_PATH = Path(__file__).resolve().parent / "expectations" / (
+    f"{SUITE_NAME}.json"
+)
+
 
 @dataclass
 class ValidationSummary:
@@ -127,12 +133,25 @@ def build_expectation_suite() -> ExpectationSuite:
         )
     expectations.append(ExpectColumnValuesToBeUnique(column="instant"))
     return ExpectationSuite(
-        name="bike_sharing_ingestion_suite",
+        name=SUITE_NAME,
         expectations=expectations,
     )
 
 
+def load_expectation_suite(path: Path | None = None) -> ExpectationSuite:
+    """Load the reviewed suite artifact; regenerate it with
+    ``python -m scripts.build_expectation_suite`` when the rules change."""
+    suite_path = path or Path(os.getenv("GX_SUITE_PATH", SUITE_PATH))
+    data = json.loads(suite_path.read_text(encoding="utf-8"))
+    return ExpectationSuite(
+        name=data["name"],
+        expectations=data["expectations"],
+        meta=data.get("meta"),
+    )
+
+
 DATA_DOCS_SITE_DIR = "local_site"
+DEFAULT_DATA_DOCS_URL = "http://127.0.0.1:8081"
 
 
 def site_url_to_path(url: str) -> str:
@@ -159,6 +178,13 @@ def data_docs_report_url(report_path: str | None, base_url: str) -> str | None:
     return f"{base_url.rstrip('/')}/{quote(relative)}"
 
 
+def public_report_url(report_path: str | None) -> str | None:
+    return data_docs_report_url(
+        report_path,
+        os.getenv("DATA_DOCS_PUBLIC_URL", DEFAULT_DATA_DOCS_URL),
+    )
+
+
 def run_gx_checkpoint(file_path: Path) -> tuple[bool, int, str | None]:
     gx_project_root = Path(os.getenv("GX_PROJECT_ROOT", "data/gx"))
     context = gx.get_context(mode="file", project_root_dir=gx_project_root)
@@ -171,7 +197,7 @@ def run_gx_checkpoint(file_path: Path) -> tuple[bool, int, str | None]:
         name="selected_file",
         path=file_path.name,
     )
-    suite = context.suites.add_or_update(build_expectation_suite())
+    suite = context.suites.add_or_update(load_expectation_suite())
     validation_definition = context.validation_definitions.add_or_update(
         ValidationDefinition(
             name="bike_sharing_ingestion_validation",
