@@ -88,6 +88,18 @@ def test_secrets_are_referenced_through_environment_variables() -> None:
     assert "TEAMS_WEBHOOK_URL=https://" not in compose
 
 
+def test_airflow_alerts_fall_back_to_local_alert_sink() -> None:
+    compose = COMPOSE_PATH.read_text(encoding="utf-8")
+    assert (
+        "TEAMS_WEBHOOK_URL: "
+        "${TEAMS_WEBHOOK_URL:-http://alert-sink:8090/data-quality}"
+    ) in compose
+    assert (
+        "ML_ALERT_WEBHOOK_URL: "
+        "${ML_ALERT_WEBHOOK_URL:-http://alert-sink:8090/ml}"
+    ) in compose
+
+
 def test_postgres_initializer_is_executable() -> None:
     initializer = PROJECT_ROOT / "docker/postgres/init-databases.sh"
     if sys.platform == "win32":

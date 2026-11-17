@@ -33,6 +33,10 @@ x-airflow-common: &airflow-common
     GX_PROJECT_ROOT: /opt/airflow/data/gx
     MLFLOW_TRACKING_URI: http://mlflow:5000
     MLFLOW_RECORD_ENV_VARS_IN_MODEL_LOGGING: "false"
+    # Unset webhooks fall back to the local capture service (same as Grafana),
+    # so ingestion and training alerts are never silently skipped.
+    TEAMS_WEBHOOK_URL: ${TEAMS_WEBHOOK_URL:-http://alert-sink:8090/data-quality}
+    ML_ALERT_WEBHOOK_URL: ${ML_ALERT_WEBHOOK_URL:-http://alert-sink:8090/ml}
   volumes:
     - ./dags:/opt/airflow/dags
     - ./data:/opt/airflow/data
@@ -44,6 +48,8 @@ x-airflow-common: &airflow-common
       condition: service_completed_successfully
     airflow-init:
       condition: service_completed_successfully
+    alert-sink:
+      condition: service_started
 
 services:
   postgres:

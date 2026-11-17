@@ -143,11 +143,9 @@ encoding problems), and set the two Teams Workflows webhook URLs
 Alerts). In Teams, create each one with the workflow "Post to a channel when
 a webhook request is received". Never commit `.env`.
 
-Without webhook URLs, DAG alerts are skipped and Grafana posts to the local
-`alert-sink` service instead. It records payloads at
-http://127.0.0.1:18090/alerts and never sends anything to Teams. To test the
-DAG alerts locally too, set the two URLs to
-`http://alert-sink:8090/data-quality` and `http://alert-sink:8090/ml`.
+Without webhook URLs, all alerts (ingestion DAG, training DAG and Grafana) go
+to the local `alert-sink` service instead. It records payloads at
+http://127.0.0.1:18090/alerts and never sends anything to Teams.
 
 ```bash
 docker compose up -d --build
