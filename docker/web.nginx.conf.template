@@ -1,0 +1,25 @@
+server {
+    listen 80;
+    server_name _;
+    root /usr/share/nginx/html;
+
+    # The browser calls /api/...; nginx forwards it to FastAPI, so the web
+    # app never talks to the database or loads the model itself.
+    location /api/ {
+        proxy_pass ${API_BASE_URL}/;
+        proxy_set_header Host $host;
+        proxy_read_timeout 120s;
+        client_max_body_size 20m;
+    }
+
+    # Hashed build assets can be cached for good.
+    location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+
+    # Client-side routes (/predict, /history) all serve index.html.
+    location / {
+        try_files $uri /index.html;
+    }
+}
