@@ -27,7 +27,7 @@ def test_compose_contains_all_required_services() -> None:
     required_services = [
         "postgres:",
         "api:",
-        "streamlit:",
+        "web:",
         "airflow-init:",
         "airflow-api-server:",
         "airflow-scheduler:",
@@ -86,6 +86,18 @@ def test_secrets_are_referenced_through_environment_variables() -> None:
     assert "AIRFLOW__API__SECRET_KEY: ${AIRFLOW_API_SECRET_KEY}" in compose
     assert "AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET}" in compose
     assert "TEAMS_WEBHOOK_URL=https://" not in compose
+
+
+def test_airflow_alerts_fall_back_to_local_alert_sink() -> None:
+    compose = COMPOSE_PATH.read_text(encoding="utf-8")
+    assert (
+        "TEAMS_WEBHOOK_URL: "
+        "${TEAMS_WEBHOOK_URL:-http://alert-sink:8090/data-quality}"
+    ) in compose
+    assert (
+        "ML_ALERT_WEBHOOK_URL: "
+        "${ML_ALERT_WEBHOOK_URL:-http://alert-sink:8090/ml}"
+    ) in compose
 
 
 def test_postgres_initializer_is_executable() -> None:

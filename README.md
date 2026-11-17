@@ -9,7 +9,7 @@ only when it is better, and monitors data quality and drift in Grafana.
 
 | Area | Components |
 | --- | --- |
-| Serving | FastAPI (`/predict`, `/past-predictions`, `/model-status`, `/reload-model`), Streamlit app |
+| Serving | FastAPI (`/predict`, `/past-predictions`, `/model-status`, `/reload-model`), React web app (Vite, served by nginx) |
 | Data pipeline | Airflow 3 ingestion DAG (every minute) with Great Expectations validation and Data Docs served by nginx; prediction DAG (every 2 minutes) |
 | ML lifecycle | MLflow tracking server and model registry (`models:/BikeDemand@champion`); training DAG (every 10 minutes): load, train, save stats, evaluate, promote, reload API, archive |
 | Storage | PostgreSQL 17 with Alembic migrations: `predictions` (with `model_version`), `ingestion_stats`, `training_stats`, and monitoring views |
@@ -32,7 +32,7 @@ flowchart LR
   TRAIN -->|POST /reload-model| API
   TRAIN -->|rejected| TM[Teams: ML Alerts]
   TRAIN --> ARCH[archived_data/vN]
-  WEB[Streamlit] --> API[FastAPI] -->|predictions + model_version| PG
+  WEB[React web app] --> API[FastAPI] -->|predictions + model_version| PG
   API -->|load @champion| MLF
   PG -->|read-only views| GRAF[Grafana] --> TQ & TM
 ```
@@ -143,11 +143,9 @@ encoding problems), and set the two Teams Workflows webhook URLs
 Alerts). In Teams, create each one with the workflow "Post to a channel when
 a webhook request is received". Never commit `.env`.
 
-Without webhook URLs, DAG alerts are skipped and Grafana posts to the local
-`alert-sink` service instead. It records payloads at
-http://127.0.0.1:18090/alerts and never sends anything to Teams. To test the
-DAG alerts locally too, set the two URLs to
-`http://alert-sink:8090/data-quality` and `http://alert-sink:8090/ml`.
+Without webhook URLs, all alerts (ingestion DAG, training DAG and Grafana) go
+to the local `alert-sink` service instead. It records payloads at
+http://127.0.0.1:18090/alerts and never sends anything to Teams.
 
 ```bash
 docker compose up -d --build
@@ -165,7 +163,7 @@ docker compose exec airflow-scheduler airflow dags unpause bike_model_training
 
 | Service | URL | Login |
 | --- | --- | --- |
-| Streamlit | http://127.0.0.1:8501 | none |
+| Web app (React) | http://127.0.0.1:8501 | none |
 | FastAPI docs | http://127.0.0.1:8000/docs | none |
 | Model status | http://127.0.0.1:8000/model-status | none |
 | Airflow | http://127.0.0.1:8080 | `admin`, password in `data/airflow_admin_passwords.json` |
@@ -249,6 +247,28 @@ docker compose config --quiet
 
 Tests run without Docker: the API uses a temporary SQLite database, and the
 training tests use a temporary MLflow file store.
+
+### Web app (React)
+
+The web app lives in `frontend/` (React 18, Vite, TypeScript, Recharts). In
+Docker, nginx serves the built files on port 8501 and forwards `/api/*` to
+FastAPI, so the browser only ever talks to the API. To work on it with hot
+reload while the API runs (Docker or local):
+
+```bash
+cd frontend
+npm install
+npm run dev      # http://localhost:5173, proxies /api to http://127.0.0.1:8000
+npm test         # unit tests for the feature conversions and CSV checks
+npm run build    # type-check and production build
+```
+
+Pages: **Predict** (single prediction with scenario presets, derived season
+and working day, a whole-day profile, and batch CSV upload with validation,
+summary, chart, error vs `cnt` when present and CSV export) and **Past
+predictions** (period, `webapp`/`scheduled`/`all` source and model-version
+filters, KPIs, charts, sortable table, CSV export). The header shows the
+`@champion` model the API is serving and refreshes it every 20 seconds.
 
 ## Git workflow and releases
 

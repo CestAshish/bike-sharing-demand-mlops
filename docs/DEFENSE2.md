@@ -1,7 +1,7 @@
 # Defense 2 walkthrough
 
 A 10-minute demo of the ML lifecycle and monitoring, plus the preparation
-it needs. Defense 1 features (Streamlit, API, ingestion, prediction DAG,
+it needs. Defense 1 features (web app, API, ingestion, prediction DAG,
 Data Docs, Teams alerts) must keep working throughout.
 
 ## Before the day
@@ -49,7 +49,7 @@ Data Docs, Teams alerts) must keep working throughout.
 | 1 | `docker compose ps` | every service up; `db-migrate` and `model-bootstrap` exited 0 |
 | 2 | Copy `01_all_invalid.csv` to `data/raw_data` | Teams Data Quality card with the "Open Data Docs report" button; the report on nginx (port 8081); the file in `bad_data` |
 | 3 | Copy `05_mixed.csv` | 7 good / 3 bad split; a medium criticality card |
-| 4 | Copy the three clean files; wait for the prediction DAG | Streamlit Past Predictions with the `model_version` column |
+| 4 | Copy the three clean files; wait for the prediction DAG | Web app Past predictions with the `model_version` column |
 | 5 | Trigger `bike_model_training` in Airflow | the MLflow run with metrics and the `promotion_decision` tag; `@champion` moved in the registry; http://127.0.0.1:8000/model-status shows the new version; files in `data/archived_data/vN` |
 | 6 | Grafana, both dashboards | trends over the last hours, threshold colours, the promotion annotation, one fired alert in each Teams channel |
 | 7 | GitHub, Releases | `v1.1.0` created by the release workflow |
