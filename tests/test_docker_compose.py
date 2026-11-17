@@ -27,7 +27,7 @@ def test_compose_contains_all_required_services() -> None:
     required_services = [
         "postgres:",
         "api:",
-        "streamlit:",
+        "web:",
         "airflow-init:",
         "airflow-api-server:",
         "airflow-scheduler:",

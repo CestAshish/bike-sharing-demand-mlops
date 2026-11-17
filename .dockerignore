@@ -9,3 +9,6 @@ data/
 notebooks/
 tests/
 airflow/logs/
+
+frontend/node_modules/
+frontend/dist/
