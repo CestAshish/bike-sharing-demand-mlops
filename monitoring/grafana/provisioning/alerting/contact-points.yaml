@@ -1,24 +1,52 @@
 # One Teams channel per audience. URLs come from .env through compose
 # (TEAMS_WEBHOOK_URL / ML_ALERT_WEBHOOK_URL, else the local alert-sink).
+# The body is an Adaptive Card built here, so links (alert rule, dashboard,
+# silence) show as buttons in Teams instead of raw URLs. Grafana 12 webhook
+# custom payload; the same template is shared through a YAML anchor.
 apiVersion: 1
 contactPoints:
   - orgId: 1
     name: Data Quality Alerts
     receivers:
       - uid: teams-data-quality
-        type: teams
+        type: webhook
         disableResolveMessage: false
         settings:
           url: $DATA_QUALITY_WEBHOOK_URL
-          title: '{{ template "default.title" . }}'
-          sectiontitle: Bike sharing - data quality
+          httpMethod: POST
+          payload:
+            template: &teams_card |
+              {{- $firing := eq .Status "firing" -}}
+              {{- $color := "good" -}}{{- if $firing }}{{ $color = "attention" }}{{ end -}}
+              {{- $name := .CommonLabels.alertname -}}{{- if not $name }}{{ $name = .GroupLabels.alertname }}{{ end -}}
+              {{- $title := printf "[%s:%d] %s" (toUpper .Status) (len .Alerts) $name -}}
+              {{- $team := .CommonLabels.team -}}
+              {{- $dash := "bike-data-quality" -}}{{- $dashName := "Open data quality dashboard" -}}
+              {{- if eq $team "ml" }}{{ $dash = "bike-drift" }}{{ $dashName = "Open drift dashboard" }}{{ end -}}
+              {{- $body := coll.Slice (coll.Dict "type" "TextBlock" "text" $title "size" "Large" "weight" "Bolder" "color" $color "wrap" true) -}}
+              {{- range .Alerts -}}
+                {{- $vals := "" -}}
+                {{- range $k, $v := .Values }}{{ $vals = printf "%s%s=%v  " $vals $k $v }}{{ end -}}
+                {{- $facts := coll.Slice (coll.Dict "title" "Status" "value" (toUpper .Status)) (coll.Dict "title" "Since" "value" (.StartsAt.Format "02 Jan 15:04 MST")) -}}
+                {{- if $vals }}{{ $facts = coll.Append (coll.Dict "title" "Values" "value" $vals) $facts }}{{ end -}}
+                {{- $body = coll.Append (coll.Dict "type" "TextBlock" "text" (or .Annotations.summary .Labels.alertname) "wrap" true "spacing" "Medium") $body -}}
+                {{- $body = coll.Append (coll.Dict "type" "FactSet" "facts" $facts) $body -}}
+              {{- end -}}
+              {{- $first := index .Alerts 0 -}}
+              {{- $actions := coll.Slice -}}
+              {{- if and $first.GeneratorURL (ne $first.GeneratorURL "?orgId=1") }}{{ $actions = coll.Append (coll.Dict "type" "Action.OpenUrl" "title" "View alert rule" "url" $first.GeneratorURL) $actions }}{{ end -}}
+              {{- $actions = coll.Append (coll.Dict "type" "Action.OpenUrl" "title" $dashName "url" (printf "%sd/%s" .ExternalURL $dash)) $actions -}}
+              {{- if $firing }}{{ $actions = coll.Append (coll.Dict "type" "Action.OpenUrl" "title" "Silence" "url" $first.SilenceURL) $actions }}{{ end -}}
+              {{- $card := coll.Dict "$schema" "http://adaptivecards.io/schemas/adaptive-card.json" "type" "AdaptiveCard" "version" "1.4" "msteams" (coll.Dict "width" "Full") "body" $body "actions" $actions -}}
+              {{- coll.Dict "type" "message" "attachments" (coll.Slice (coll.Dict "contentType" "application/vnd.microsoft.card.adaptive" "content" $card)) | data.ToJSON -}}
   - orgId: 1
     name: ML Alerts
     receivers:
       - uid: teams-ml
-        type: teams
+        type: webhook
         disableResolveMessage: false
         settings:
           url: $ML_WEBHOOK_URL
-          title: '{{ template "default.title" . }}'
-          sectiontitle: Bike sharing - model monitoring
+          httpMethod: POST
+          payload:
+            template: *teams_card

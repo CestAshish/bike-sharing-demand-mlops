@@ -109,3 +109,18 @@ def test_migrations_form_a_single_chain():
     assert revisions["0001_baseline"] == "None"
     for (_, down), previous in zip(list(revisions.items())[1:], revisions):
         assert down == previous
+
+
+def test_teams_alerts_are_adaptive_cards_with_link_buttons():
+    import yaml
+
+    path = ROOT / "monitoring/grafana/provisioning/alerting/contact-points.yaml"
+    points = yaml.safe_load(path.read_text(encoding="utf-8"))["contactPoints"]
+    assert {p["name"] for p in points} == {"Data Quality Alerts", "ML Alerts"}
+    for point in points:
+        receiver = point["receivers"][0]
+        assert receiver["type"] == "webhook"
+        template = receiver["settings"]["payload"]["template"]
+        assert "application/vnd.microsoft.card.adaptive" in template
+        assert template.count('"Action.OpenUrl"') == 3  # rule, dashboard, silence
+        assert ".SilenceURL" in template and ".GeneratorURL" in template
